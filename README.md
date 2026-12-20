@@ -61,6 +61,19 @@ individual_correctness(G, indiv, 100)  # e.g., 0.50
 individual_uniqueness(G, [35, "M", "NYC"], 100)  # e.g., 0.35
 ```
 
+### Missing values
+
+`fit_mle` accepts missing values (`missing`) in DataFrames and integer matrices. For marginals, it fits from observed values only. For correlations, it fits from pairs where 
+both attributes are observed. It fits the same way for survey weights. Note that a large number of missing values can lead to incorrect or unstable estimates.
+
+Individual scores follow the same patterns, using only known attributes. For example, the following estimates the probability that no other person in a population of 100 is 25 and lives in NYC, regardless of gender.
+
+```julia
+individual_uniqueness(G, [25, missing, "NYC"], 100)
+```
+
+`rand(G, n)` generates complete records with no missing values. Empirical metrics `uniqueness` and `correctness` require complete data with no missing values (use `dropmissing(df)` to measure these metrics on the subset of complete rows)
+
 ### Working with integer matrices
 
 The codebase also supports working directly with integer matrices, where each column represents a categorical variable encoded as consecutive integers starting from 1. This allows for using the `exact_marginal=false` option for better fitting distributions in small sparse datasets.

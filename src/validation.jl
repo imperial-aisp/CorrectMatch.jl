@@ -19,14 +19,12 @@
 using LinearAlgebra: diag, issymmetric, eigvals, Hermitian
 
 """Validate that data contains only discrete (integer) values suitable for analysis."""
-function validate_discrete_data(data::AbstractArray, name::String = "data")
+function validate_discrete_data(data::AbstractArray, name::String = "data"; allowmissing::Bool = false)
     isempty(data) && throw(DataValidationError("$name cannot be empty"))
-    any(!isfinite, data) && throw(DataValidationError("$name contains non-finite values"))
-    if data isa AbstractMatrix
-        n_rows, n_cols = size(data)
-        n_rows == 0 && throw(InsufficientDataError("$name must have at least one observation (row)"))
-        n_cols == 0 && throw(DataValidationError("$name must have at least one variable (column)"))
-    end
+    !allowmissing && any(ismissing, data) && throw(DataValidationError(
+        "Empirical uniqueness and correctness require records with no missing values. Remove or recode them first.",
+    ))
+    any(!isfinite, skipmissing(data)) && throw(DataValidationError("$name contains non-finite values"))
     return data isa AbstractArray{<:AbstractFloat} &&
            @warn "$name contains floating-point values. CorrectMatch works best with discrete (integer) data."
 end

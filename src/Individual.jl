@@ -34,7 +34,7 @@ function smooth_weight(
     iter > 0 || throw(CM.DataValidationError("iter must be positive"))
     encoded = Copula.encode_record(p, indiv)
     M = length(encoded)
-    ΔI = [pdf(p.marginals[j], encoded[j]) for j in eachindex(encoded)]
+    ΔI = [ismissing(encoded[j]) ? 1.0 : pdf(p.marginals[j], encoded[j]) for j in eachindex(encoded)]
     any(iszero, ΔI) && return zeros(iter)
 
     cell_probs = Vector{Float64}(undef, iter)

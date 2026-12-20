@@ -42,6 +42,25 @@ function _joint_entropy(x, y, weights)
     return entropy(collect(values(joint)) / sum(weights))
 end
 
+_mi(data, ::Nothing) = mutual_information(data; adjusted = true)
+_mi(data, weights) = _weighted_mutual_information(data, weights)
+
+function _pairwise_mutual_information(data, weights)
+    observed = .!ismissing.(data)
+    isnothing(weights) || (observed .&= weights .> 0)
+    all(any, eachcol(observed)) || throw(CM.InsufficientDataError("A column has no usable observations"))
+
+    m = size(data, 2)
+    mi = zeros(m, m)
+    @views for i in 1:m, j in (i+1):m
+        keep = observed[:, i] .& observed[:, j]
+        any(keep) || throw(CM.InsufficientDataError("Columns $i and $j have no jointly observed values with positive weight"))
+        w = isnothing(weights) ? nothing : weights[keep]
+        mi[i, j] = mi[j, i] = _mi(data[keep, [i, j]], w)[1, 2]
+    end
+    return mi
+end
+
 function _weighted_mutual_information(data, weights)
     if any(iszero, weights)
         keep = weights .> 0

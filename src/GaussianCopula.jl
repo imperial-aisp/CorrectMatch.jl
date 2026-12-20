@@ -147,13 +147,13 @@ params(d::GaussianCopula{T}) where {T} = (d.Σ, d.marginals)
 returns_dataframe(G::GaussianCopula) = G.returns_dataframe
 
 
-"""Encode a record to 1-based indices using the copula's stored categories."""
+"""Encode a record to 1-based category indices, preserving missing values."""
 function encode_record(G::GaussianCopula, record::DataFrameRow)
     encode_record(G, collect(record))
 end
 
 function encode_record(G::GaussianCopula, record::AbstractVector)
-    [findfirst(==(record[j]), levels(G.categories[j])) for j in eachindex(G.categories)]
+    [ismissing(record[j]) ? missing : findfirst(==(record[j]), levels(G.categories[j])) for j in eachindex(G.categories)]
 end
 
 """Decode a 1-based index vector back to original category values."""
@@ -212,6 +212,8 @@ end
 
 import Distributions.fit_mle
 
+const DiscreteMatrix = AbstractMatrix{<:Union{Missing, Integer}}
+
 """Fit a Gaussian copula model from a DataFrame."""
 function fit_mle(::Type{GaussianCopula}, df::DataFrame; kwargs...)
     # Convert each column to CategoricalArray and extract level codes
@@ -222,20 +224,20 @@ function fit_mle(::Type{GaussianCopula}, df::DataFrame; kwargs...)
     return GaussianCopula(G.Σ, G.marginals, categories)
 end
 
-"""Fit a Gaussian copula model to discrete multivariate data using maximum likelihood estimation."""
-function fit_mle(::Type{GaussianCopula}, data::AbstractMatrix{<:Integer}; exact_marginal::Bool = true, kwargs...)
+"""Fit marginals from observed values and correlations from jointly observed pairs."""
+function fit_mle(::Type{GaussianCopula}, data::DiscreteMatrix; exact_marginal::Bool = true, kwargs...)
     return _fit_copula(data, nothing, exact_marginal; kwargs...)
 end
 
 function fit_mle(
-    ::Type{GaussianCopula}, Σ::PDMat{<:Real}, data::AbstractMatrix{<:Integer};
+    ::Type{GaussianCopula}, Σ::PDMat{<:Real}, data::DiscreteMatrix;
     weights = nothing, exact_marginal::Bool = true,
 )
     return _fit_copula(data, nothing, exact_marginal, Σ; weights)
 end
 
 function fit_mle(
-    ::Type{GaussianCopula}, marginals::Vector{<:DiscreteUnivariateDistribution}, data::AbstractMatrix{<:Integer};
+    ::Type{GaussianCopula}, marginals::Vector{<:DiscreteUnivariateDistribution}, data::DiscreteMatrix;
     kwargs...,
 )
     return _fit_copula(data, marginals; kwargs...)
@@ -248,7 +250,7 @@ function _fit_copula(
     adaptative_threshold::Int = 100,  # Accepted for backwards compatibility
     mi_abs_tol::Float64 = 1e-5,
 )
-    CM.validate_discrete_data(data)
+    CM.validate_discrete_data(data; allowmissing = true)
     N, M = size(data)
     if !isnothing(Σ)
         CM.validate_correlation_matrix(Σ.mat)
@@ -266,12 +268,13 @@ function _fit_copula(
         end
 
         isnothing(Σ) || return GaussianCopula(Σ, marginals)
-        if M == 1 || all(m -> Marginal.number_bins(m) == 1, marginals)
+        if any(ismissing, data)
+            mi = _pairwise_mutual_information(data, weights)
+        elseif M == 1 || all(m -> Marginal.number_bins(m) == 1, marginals)
             return GaussianCopula(PDMat(Matrix{Float64}(I, M, M)), marginals)
+        else
+            mi = _mi(data, weights)
         end
-
-        mi = isnothing(weights) ? mutual_information(data; adjusted = true) :
-             _weighted_mutual_information(data, weights)
         all(isfinite, mi) || throw(CM.NumericalInstabilityError("Mutual information matrix contains non-finite values"))
         return _fit_mle_mi_matrix(marginals, mi, samples, mi_abs_tol)
     catch e

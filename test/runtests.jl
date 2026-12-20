@@ -32,8 +32,10 @@ using Test
         1 0;
         0 1
     ]
-    @test uniqueness(M1) == 1/3
-    @test correctness(M1) == (1 + 1/2 * 2) / 3
+    for data in (M1, allowmissing(M1))
+        @test uniqueness(data) == 1/3
+        @test correctness(data) == (1 + 1/2 * 2) / 3
+    end
 
     M2 = [
         1 0;
@@ -70,7 +72,7 @@ end
     @test isa(d, Marginal.Logarithmic)
 
     # The more frequent level comes last, with unused level in between
-    group = categorical(repeat(["a", "b", "b"], 100); levels = ["a", "unused", "b"])
+    group = categorical(repeat(["a", missing, "b", "b"], 100); levels = ["a", "unused", "b"])
     for exact_marginal in (true, false)
         G = fit_mle(GaussianCopula, DataFrame(; group); exact_marginal)
         @test levels(only(G.categories)) == ["a", "b"]
@@ -87,6 +89,8 @@ end
     @test ncategories(G.marginals[1]) == 1
     @test probs(G.marginals[1]) ≈ [1.0]
     @test Matrix(rand(G, 4)) == data
+    @test fit_mle(GaussianCopula, allowmissing(data)).Σ == G.Σ
+    @test_throws CorrectMatch.InsufficientDataError fit_mle(GaussianCopula, [1 missing; 2 missing])
 
     data = [1 2 3; 3 4 5; 6 7 9; 9 10 11]
     G = fit_mle(GaussianCopula, data; exact_marginal = true)
@@ -98,12 +102,12 @@ end
     df = DataFrame(group = ["a", "a", "b"])
     G = fit_mle(GaussianCopula, df; weights = [0.5, 0.0, 1.5])
     @test probs(only(G.marginals)) ≈ [0.25, 0.75]
-    for weights in ([1, 2], [1, -1, 1], zeros(3), [1, NaN, 1], [1, Inf, 1])
+    for weights in ([1, 2], [1, -1, 1], zeros(3), [1, NaN, 1], [1, Inf, 1], [1, missing, 1])
         @test_throws CorrectMatch.DataValidationError fit_mle(GaussianCopula, df; weights)
     end
 
-    df = DataFrame(group = repeat(["a", "b", "c"], 100))
-    weights = repeat([0.0, 0.5, 1.0], 100)
+    df = DataFrame(group = repeat(["a", "b", missing, "c"], 100))
+    weights = repeat([0.0, 0.5, 10.0, 1.0], 100)
     for exact_marginal in (true, false)
         G = fit_mle(GaussianCopula, df; weights, exact_marginal)
         @test probs(only(G.marginals)) ≈ [0, 1/3, 2/3]
@@ -112,7 +116,10 @@ end
     end
 
     Σ = PDMat([1.0 0.25; 0.25 1.0])
-    G = fit_mle(GaussianCopula, Σ, [1 2; 2 1]; weights = [1, 3])
+    data = [1 missing; missing 2; 2 missing; missing 1; 1 1]
+    weights = [1, 1, 3, 3, 0]
+    @test_throws CorrectMatch.InsufficientDataError fit_mle(GaussianCopula, data; weights)
+    G = fit_mle(GaussianCopula, Σ, data; weights)
     @test G.Σ == Σ
     @test probs(G.marginals[1]) ≈ [0.25, 0.75]
     @test probs(G.marginals[2]) ≈ [0.75, 0.25]
@@ -125,8 +132,8 @@ end
     @test fit_mle(GaussianCopula, G.marginals, data; weights).Σ[1, 2] > 0.8
 end
 
-@testset "Weighted shuffle" begin
-    using CorrectMatch.Copula: _weighted_shuffle, _weighted_mutual_information
+@testset "Weighted shuffle and mutual information" begin
+    using CorrectMatch.Copula: _weighted_shuffle, _mi, _pairwise_mutual_information
     weights = [0.2, 0.7, 1.6, 3.5]
     left, right, mass = _weighted_shuffle(weights)
     for side in (left, right)
@@ -134,29 +141,34 @@ end
     end
 
     data = [1 2; 2 1; 3 1; 4 1]
-    @test iszero(_weighted_mutual_information(data, [3.0, 1, 1, 1])[1, 2])
-    data = repeat([1 1; 1 2; 2 1; 2 2], 20, 1)
-    weights = repeat([3.0, 0, 1, 6], 20)
-    seed!(1)
-    mi = _weighted_mutual_information(data, weights)[1, 2]
-    @test mi > 0
-    seed!(1)
-    @test _weighted_mutual_information(reverse(data; dims = 2), weights)[1, 2] ≈ mi
+    @test iszero(_mi(data, [3.0, 1, 1, 1])[1, 2])
+    partial = repeat([1 1 missing; 1 missing 1; missing 2 1; 2 2 missing; 2 1 missing], 20, 1)
+    data = repeat([1 1; 2 2; 2 1], 20, 1)
+    for (w, pair_weights) in ((nothing, nothing), (repeat([3.0, 9, 7, 6, 1], 20), repeat([3.0, 6, 1], 20)))
+        seed!(1)
+        mi = _mi(data, pair_weights)[1, 2]
+        @test mi > 0
+        seed!(1)
+        @test _pairwise_mutual_information(partial, w)[1, 2] ≈ mi
+        isnothing(w) && continue
+        seed!(1)
+        @test _mi(reverse(data; dims = 2), pair_weights)[1, 2] ≈ mi
+    end
 end
 
 @testset "Individual uniqueness and correctness" begin
     data = [1 1 1; 1 1 1; 1 1 1; 1 1 1]
-    G = fit_mle(GaussianCopula, PDMat(Matrix{Float32}(I, 3, 3)), data)
-    @test smooth_weight(G, [1, 1, 1]; iter = 1) ≈ [1.0]
+    constant = fit_mle(GaussianCopula, PDMat(Matrix{Float32}(I, 3, 3)), data)
+    binary = GaussianCopula(PDMat([1.0 0.0; 0.0 1.0]), [Categorical([0.0, 1.0]), Categorical([0.5, 0.5])])
+    @test individual_correctness(binary, [1, 1], 100) == 1.0
 
-    @test 1.0 == individual_uniqueness(G, [1, 1, 1], 1)
-    @test 0.0 == individual_uniqueness(G, [1, 1, 1], 2)
-    @test 1.0 == individual_correctness(G, [1, 1, 1], 1)
-    @test 0.5 == individual_correctness(G, [1, 1, 1], 2)
-    @test 1/3 == individual_correctness(G, [1, 1, 1], 3)
-
-    G = GaussianCopula(PDMat([1.0 0.0; 0.0 1.0]), [Categorical([0.0, 1.0]), Categorical([0.5, 0.5])])
-    @test individual_correctness(G, [1, 1], 100) == 1.0
+    for (G, record) in ((constant, [1, 1, 1]), (binary, [missing, missing]))
+        @test smooth_weight(G, record; iter = 1) ≈ [1.0]
+        for n in (1, 2, 3, 100)
+            @test individual_uniqueness(G, record, n) == (n == 1 ? 1.0 : 0.0)
+            @test individual_correctness(G, record, n) == 1/n
+        end
+    end
 end
 
 @testset "DataFrame integration" begin
@@ -192,14 +204,20 @@ end
 @testset "DataFrame categorical columns" begin
     # Test that string columns work too
     df = DataFrame(
-        color = ["red", "blue", "red", "green", "blue"],
-        size = ["S", "M", "L", "S", "M"]
+        color = ["red", "blue", "red", "green", missing],
+        size = [missing, "M", "L", "S", "M"]
     )
 
+    @test_throws CorrectMatch.DataValidationError uniqueness(df)
+    @test_throws CorrectMatch.DataValidationError correctness(df)
     G = fit_mle(GaussianCopula, df)
-    @test isa(G, GaussianCopula)
+    @test isequal(encode_record(G, df[1, :]), [3, missing])
+    @test !any(ismissing, Matrix(rand(G, 100)))
 
-    @test 0 <= individual_uniqueness(G, df[1, :], nrow(df)) <= 1
+    colors = fit_mle(GaussianCopula, dropmissing(select(df, :color)))
+    for score in (individual_uniqueness, individual_correctness)
+        @test score(G, df[1, :], nrow(df)) ≈ score(colors, ["red"], nrow(df))
+    end
     @test 0 <= individual_uniqueness(G, ["red", "S"], nrow(df)) <= 1
 end
 

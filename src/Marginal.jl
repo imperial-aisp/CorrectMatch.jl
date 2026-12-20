@@ -102,8 +102,16 @@ function extract_marginal(row::AbstractVector; exact::Bool = true, weights = not
 end
 
 function _extract_marginal(row, exact, weights)
-    # Validate input
     isempty(row) && throw(CM.DataValidationError("row cannot be empty"))
+    if isnothing(weights)
+        row = skipmissing(row)
+        isempty(row) && throw(CM.InsufficientDataError("Column has only missing values. Remove or recode them first."))
+    elseif any(ismissing, row)
+        keep = .!ismissing.(row)
+        row, weights = row[keep], weights[keep]
+        any(>(0), weights) || throw(CM.InsufficientDataError("Column has no observations with positive weight"))
+        weights = CM.row_weights(weights, length(row))
+    end
     any(!isfinite, row) && throw(CM.DataValidationError("row contains non-finite values"))
 
     counts = isnothing(weights) ? countmap(row; alg = :dict) : countmap(row, weights)
