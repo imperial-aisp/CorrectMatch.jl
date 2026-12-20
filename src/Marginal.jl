@@ -110,14 +110,16 @@ function extract_marginal(row::AbstractVector{T}; exact::Bool = true) where {T}
     isempty(row) && throw(CM.DataValidationError("row cannot be empty"))
     any(!isfinite, row) && throw(CM.DataValidationError("row contains non-finite values"))
 
-    cm = collect(values(countmap(row; alg = :dict)))
-    sort!(cm; rev = true)
+    counts = countmap(row; alg = :dict)
+    cm = [counts[k] for k in sort!(collect(keys(counts)))]
+    exact && return Categorical(cm / sum(cm))
 
-    if exact
-        return Categorical(cm / sum(cm))
-    else
-        return fit_histogram(cm)
-    end
+    # Fit by frequency rank, then map the fitted mass back to the observed levels.
+    order = sortperm(cm; rev = true)
+    fitted = fit_histogram(cm[order])
+    p = zeros(length(cm))
+    p[order] = [pdf(fitted, minimum(fitted) + i - 1) for i in eachindex(order)]
+    return Categorical(p / sum(p))
 end
 
 end

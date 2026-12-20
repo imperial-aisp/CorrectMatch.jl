@@ -20,6 +20,7 @@ using CorrectMatch
 using CorrectMatch.Marginal, CorrectMatch.Individual
 using Distributions, PDMats, StatsFuns
 using DataFrames
+using CategoricalArrays: categorical
 
 using LinearAlgebra
 using Test
@@ -65,6 +66,15 @@ end
 
     d = fit_histogram([721, 180, 60, 23, 9, 4, 2, 1])
     @test isa(d, Marginal.Logarithmic)
+
+    # The more frequent level comes last, with unused level in between
+    group = categorical(repeat(["a", "b", "b"], 100); levels = ["a", "unused", "b"])
+    for exact_marginal in (true, false)
+        G = fit_mle(GaussianCopula, DataFrame(; group); exact_marginal)
+        @test levels(only(G.categories)) == ["a", "b"]
+        @test probs(only(G.marginals)) ≈ [1/3, 2/3]
+    end
+    @test levels(group) == ["a", "unused", "b"]
 end
 
 @testset "Copula" begin
@@ -92,6 +102,9 @@ end
     @test 1.0 == individual_correctness(G, [1, 1, 1], 1)
     @test 0.5 == individual_correctness(G, [1, 1, 1], 2)
     @test 1/3 == individual_correctness(G, [1, 1, 1], 3)
+
+    G = GaussianCopula(PDMat([1.0 0.0; 0.0 1.0]), [Categorical([0.0, 1.0]), Categorical([0.5, 0.5])])
+    @test individual_correctness(G, [1, 1], 100) == 1.0
 end
 
 @testset "DataFrame integration" begin

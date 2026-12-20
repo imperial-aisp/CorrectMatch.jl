@@ -34,6 +34,7 @@ function smooth_weight(
     encoded = Copula.encode_record(p, indiv)
     M = length(encoded)
     ΔI = [pdf(p.marginals[j], encoded[j]) for j in eachindex(encoded)]
+    any(iszero, ΔI) && return zeros(iter)
 
     cell_probs = Vector{Float64}(undef, iter)
     @inbounds for i in 1:iter
@@ -88,7 +89,8 @@ function individual_correctness(
     p_avg = mean(cells)
 
     _validate_probability(p_avg)
-    return 1 / (n * p_avg) * (1 - (1 - p_avg)^n)
+    iszero(p_avg) && return 1.0  # Limit as the probability of another match tends to zero
+    return -expm1(n * log1p(-p_avg)) / (n * p_avg)
 end
 
 

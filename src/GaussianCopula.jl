@@ -249,7 +249,7 @@ function fit_mle(
     mi_abs_tol::Float64 = 1e-5,
 )
     # Convert each column to CategoricalArray and extract level codes
-    categories = [categorical(col) for col in eachcol(df)]
+    categories = [droplevels!(categorical(col)) for col in eachcol(df)]
     encoded = reduce(hcat, [levelcode.(cat) for cat in categories])
 
     CM.validate_discrete_data(encoded, "data")
