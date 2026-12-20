@@ -21,7 +21,7 @@ module Copula
 import ..CorrectMatch as CM
 
 using ..Marginal
-using Distributions, PDMats, StatsBase, StatsFuns, Roots
+using Distributions, PDMats, StatsFuns, Roots
 using Discreet
 using mvndst_jll
 using LinearAlgebra
@@ -204,7 +204,7 @@ function rand(d::GaussianCopula{T}, n::Int) where {T<:Real}
     end
 end
 
-rand(d::GaussianCopula) = d.returns_dataframe ? rand(d, 1)[1, :] : rand(d, 1)[1, :]
+rand(d::GaussianCopula) = rand(d, 1)[1, :]
 
 #=
 ================================================================================
@@ -212,12 +212,7 @@ Maximum Likelihood Estimation
 ================================================================================
 =#
 
-### Helper functions
-
-"""Extract marginal distributions from each column of a data matrix."""
-function _extract_marginals(data::AbstractMatrix{<:Integer}, exact::Bool)
-    return [extract_marginal(@view(data[:, i]); exact = exact) for i in axes(data, 2)]
-end
+include("mutual_information.jl")
 
 """Objective function for correlation estimation via mutual information matching."""
 function obj_using_samples(
@@ -240,166 +235,88 @@ end
 import Distributions.fit_mle
 
 """Fit a Gaussian copula model from a DataFrame."""
-function fit_mle(
-    ::Type{GaussianCopula},
-    df::DataFrame;
-    samples::Int = 10000,
-    exact_marginal::Bool = true,
-    adaptative_threshold::Int = 100,
-    mi_abs_tol::Float64 = 1e-5,
-)
+function fit_mle(::Type{GaussianCopula}, df::DataFrame; kwargs...)
     # Convert each column to CategoricalArray and extract level codes
     categories = [droplevels!(categorical(col)) for col in eachcol(df)]
-    encoded = reduce(hcat, [levelcode.(cat) for cat in categories])
+    encoded = stack(levelcode.(cat) for cat in categories)
 
-    CM.validate_discrete_data(encoded, "data")
-
-    marginals = _extract_marginals(encoded, exact_marginal)
-    G = fit_mle(GaussianCopula, marginals, encoded; samples=samples, adaptative_threshold=adaptative_threshold, mi_abs_tol=mi_abs_tol)
-    GaussianCopula(G.Σ, G.marginals, categories, true)  # returns_dataframe=true
+    G = fit_mle(GaussianCopula, encoded; kwargs...)
+    return GaussianCopula(G.Σ, G.marginals, categories)
 end
 
 """Fit a Gaussian copula model to discrete multivariate data using maximum likelihood estimation."""
+function fit_mle(::Type{GaussianCopula}, data::AbstractMatrix{<:Integer}; exact_marginal::Bool = true, kwargs...)
+    return _fit_copula(data, nothing, exact_marginal; kwargs...)
+end
+
 function fit_mle(
-    d::Type{GaussianCopula},
-    data::AbstractMatrix{T};
+    ::Type{GaussianCopula}, Σ::PDMat{<:Real}, data::AbstractMatrix{<:Integer};
+    weights = nothing, exact_marginal::Bool = true,
+)
+    return _fit_copula(data, nothing, exact_marginal, Σ; weights)
+end
+
+function fit_mle(
+    ::Type{GaussianCopula}, marginals::Vector{<:DiscreteUnivariateDistribution}, data::AbstractMatrix{<:Integer};
+    kwargs...,
+)
+    return _fit_copula(data, marginals; kwargs...)
+end
+
+function _fit_copula(
+    data, marginals, exact_marginal = true, Σ = nothing;
+    weights = nothing,
     samples::Int = 10000,
-    exact_marginal::Bool = true,
-    adaptative_threshold::Int = 100,
+    adaptative_threshold::Int = 100,  # Accepted for backwards compatibility
     mi_abs_tol::Float64 = 1e-5,
-) where {T<:Integer}
-    CM.validate_discrete_data(data, "data")
+)
+    CM.validate_discrete_data(data)
+    N, M = size(data)
+    if !isnothing(Σ)
+        CM.validate_correlation_matrix(Σ.mat)
+        size(Σ, 1) == M || throw(CM.DataValidationError(
+            "Correlation matrix dimension ($(size(Σ, 1))) must match number of variables ($M)",
+        ))
+    end
+    weights = CM.row_weights(weights, N)
 
     try
-        marginals = _extract_marginals(data, exact_marginal)
-        fit_mle(GaussianCopula, marginals, data; samples = samples, adaptative_threshold = adaptative_threshold, mi_abs_tol = mi_abs_tol)
+        if isnothing(marginals)
+            marginals = [Marginal._extract_marginal(col, exact_marginal, weights) for col in eachcol(data)]
+        elseif length(marginals) != M
+            throw(CM.DataValidationError("Number of marginals ($(length(marginals))) must match number of variables ($M)"))
+        end
+
+        isnothing(Σ) || return GaussianCopula(Σ, marginals)
+        if M == 1 || all(m -> Marginal.number_bins(m) == 1, marginals)
+            return GaussianCopula(PDMat(Matrix{Float64}(I, M, M)), marginals)
+        end
+
+        mi = isnothing(weights) ? mutual_information(data; adjusted = true) :
+             _weighted_mutual_information(data, weights)
+        all(isfinite, mi) || throw(CM.NumericalInstabilityError("Mutual information matrix contains non-finite values"))
+        return _fit_mle_mi_matrix(marginals, mi, samples, mi_abs_tol)
     catch e
         CM.wrap_fitting_error(e, "Failed to fit Gaussian copula model")
     end
 end
 
-function fit_mle(
-    d::Type{GaussianCopula},
-    Σ::PDMat{S},
-    data::AbstractMatrix{T};
-    exact_marginal::Bool = true,
-) where {S<:Real,T<:Integer}
-    CM.validate_discrete_data(data, "data")
-    CM.validate_correlation_matrix(Σ.mat, "correlation matrix")
-
-    if size(Σ, 1) != size(data, 2)
-        throw(
-            CM.DataValidationError(
-                "Correlation matrix dimension ($(size(Σ, 1))) must match number of variables ($(size(data, 2)))",
-            ),
-        )
-    end
-
-    try
-        marginals = _extract_marginals(data, exact_marginal)
-        return GaussianCopula(Σ, marginals)
-    catch e
-        CM.wrap_fitting_error(e, "Failed to create Gaussian copula with provided correlation matrix")
-    end
-end
-
-function fit_mle(
-    d::Type{GaussianCopula},
-    marginals::Vector{<:DiscreteUnivariateDistribution},
-    data::AbstractMatrix{T};
-    samples::Int = 10000,
-    adaptative_threshold::Int = 100,    
-    mi_abs_tol::Float64 = 1e-5,
-) where {T<:Integer}
-    CM.validate_discrete_data(data, "data")
-
-    N, M = size(data)
-
-    if M != length(marginals)
-        throw(CM.DataValidationError("Number of marginals ($(length(marginals))) must match number of variables ($M)"))
-    end
-
-    # Handle edge case of no variables
-    if M == 0
-        return GaussianCopula(PDMat(Matrix{Float64}(I, 0, 0)), marginals)
-    end
-
-    # Handle degenerate marginals (all variables constant)
-    all_degenerate = all(marginals) do m
-        try
-            ncategories(m) == 1
-        catch
-            false
-        end
-    end
-    if all_degenerate
-        return GaussianCopula(PDMat(Matrix{Float64}(I, M, M)), marginals)
-    end
-
-    try
-        mi_matrix = mutual_information(data; normalize = false, adjusted = true)
-
-        if any(!isfinite, mi_matrix)
-            throw(
-                CM.NumericalInstabilityError(
-                    "Mutual information matrix contains non-finite values",
-                    "mutual information estimation",
-                ),
-            )
-        end
-
-        _fit_mle_mi_matrix(
-            d,
-            marginals,
-            mi_matrix,
-            data;
-            adaptative_threshold = adaptative_threshold,
-            samples = samples,
-            mi_abs_tol = mi_abs_tol,
-        )
-    catch e
-        CM.wrap_fitting_error(e, "Failed to fit copula parameters")
-    end
-end
-
-function _fit_mle_mi_matrix(
-    d::Type{GaussianCopula},
-    marginals::Vector{<:DiscreteUnivariateDistribution},
-    mi_matrix::AbstractMatrix{Float64},
-    data::AbstractMatrix{T};
-    adaptative_threshold::Int = 100,
-    samples::Int = 10000,
-    mi_abs_tol::Float64 = 1e-5,
-) where {T<:Integer}
-    N, M = size(data)
-    corr_up = zeros(Float64, (M, M))
-
+function _fit_mle_mi_matrix(marginals, mi, samples, mi_abs_tol)
+    M = length(marginals)
+    corr_up = zeros(M, M)
     for i in 1:M, j in (i+1):M
-        m_i, m_j = marginals[i], marginals[j]
-
-        if isnan(mi_matrix[i, j])
-            corr_up[i, j] = NaN
-        elseif mi_matrix[i, j] < mi_abs_tol
-            corr_up[i, j] = 0.0
-        else
-            try
-                ϵ = eps(Float64)
-                obj_fun(t) = obj_using_samples(t, samples, [m_i, m_j], mi_matrix[i, j])
-                # Set slightly wider bounds to avoid edge-case issues:
-                results = find_zero(obj_fun, (-ϵ, 1.0 + ϵ), Bisection())
-
-                if !isfinite(results) || results < -1 || results > 1
-                    throw(CM.NumericalInstabilityError("Invalid correlation estimate: $results"))
-                end
-
-                corr_up[i, j] = results
-            catch e
-                if e isa CM.NumericalInstabilityError
-                    rethrow(e)
-                else
-                    throw(CM.NumericalInstabilityError("Failed to estimate correlation for variables $i and $j", e))
-                end
-            end
+        target = mi[i, j]
+        target < mi_abs_tol && continue
+        pair = [marginals[i], marginals[j]]
+        obj_fun(t) = obj_using_samples(t, samples, pair, target)
+        try
+            ϵ = eps(Float64)
+            ρ = find_zero(obj_fun, (-ϵ, 1.0 + ϵ), Bisection())
+            -1 <= ρ <= 1 || throw(CM.NumericalInstabilityError("Invalid correlation estimate: $ρ"))
+            corr_up[i, j] = ρ
+        catch e
+            e isa CM.NumericalInstabilityError && rethrow()
+            throw(CM.NumericalInstabilityError("Failed to estimate correlation for variables $i and $j", e))
         end
     end
 

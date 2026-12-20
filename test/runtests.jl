@@ -23,6 +23,7 @@ using DataFrames
 using CategoricalArrays: categorical
 
 using LinearAlgebra
+using Random: seed!
 using Test
 
 @testset "Population" begin
@@ -63,6 +64,7 @@ end
     d = fit_histogram([10, 10, 10, 10, 10])
     @test isa(d, Categorical)
     @test probs(d) == [0.2, 0.2, 0.2, 0.2, 0.2]
+    @test probs(fit_histogram(Float32[10, 10, 10])) ≈ fill(1/3, 3)
 
     d = fit_histogram([721, 180, 60, 23, 9, 4, 2, 1])
     @test isa(d, Marginal.Logarithmic)
@@ -90,6 +92,56 @@ end
     G = fit_mle(GaussianCopula, data; exact_marginal = true)
     @test G.Σ.mat ≈ diagm(0 => ones(3)) atol=1e-3
     @test probs(G.marginals[1]) == probs(G.marginals[2]) == probs(G.marginals[3])
+end
+
+@testset "Survey weights" begin
+    df = DataFrame(group = ["a", "a", "b"])
+    G = fit_mle(GaussianCopula, df; weights = [0.5, 0.0, 1.5])
+    @test probs(only(G.marginals)) ≈ [0.25, 0.75]
+    for weights in ([1, 2], [1, -1, 1], zeros(3), [1, NaN, 1], [1, Inf, 1])
+        @test_throws CorrectMatch.DataValidationError fit_mle(GaussianCopula, df; weights)
+    end
+
+    df = DataFrame(group = repeat(["a", "b", "c"], 100))
+    weights = repeat([0.0, 0.5, 1.0], 100)
+    for exact_marginal in (true, false)
+        G = fit_mle(GaussianCopula, df; weights, exact_marginal)
+        @test probs(only(G.marginals)) ≈ [0, 1/3, 2/3]
+        @test individual_correctness(G, df[1, :], 100) == 1.0
+        @test "a" ∉ rand(G, 100)[:, 1]
+    end
+
+    Σ = PDMat([1.0 0.25; 0.25 1.0])
+    G = fit_mle(GaussianCopula, Σ, [1 2; 2 1]; weights = [1, 3])
+    @test G.Σ == Σ
+    @test probs(G.marginals[1]) ≈ [0.25, 0.75]
+    @test probs(G.marginals[2]) ≈ [0.75, 0.25]
+
+    data = repeat([1 1; 1 2; 2 1; 2 2], 100, 1)
+    weights = repeat([9, 1, 1, 9], 100)
+    G = fit_mle(GaussianCopula, data; weights)
+    @test probs(G.marginals[1]) ≈ [0.5, 0.5]
+    @test G.Σ[1, 2] > 0.8
+    @test fit_mle(GaussianCopula, G.marginals, data; weights).Σ[1, 2] > 0.8
+end
+
+@testset "Weighted shuffle" begin
+    using CorrectMatch.Copula: _weighted_shuffle, _weighted_mutual_information
+    weights = [0.2, 0.7, 1.6, 3.5]
+    left, right, mass = _weighted_shuffle(weights)
+    for side in (left, right)
+        @test [sum(mass[side .== i]) for i in eachindex(weights)] ≈ weights
+    end
+
+    data = [1 2; 2 1; 3 1; 4 1]
+    @test iszero(_weighted_mutual_information(data, [3.0, 1, 1, 1])[1, 2])
+    data = repeat([1 1; 1 2; 2 1; 2 2], 20, 1)
+    weights = repeat([3.0, 0, 1, 6], 20)
+    seed!(1)
+    mi = _weighted_mutual_information(data, weights)[1, 2]
+    @test mi > 0
+    seed!(1)
+    @test _weighted_mutual_information(reverse(data; dims = 2), weights)[1, 2] ≈ mi
 end
 
 @testset "Individual uniqueness and correctness" begin

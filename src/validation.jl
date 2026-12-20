@@ -16,6 +16,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+using LinearAlgebra: diag, issymmetric, eigvals, Hermitian
+
 """Validate that data contains only discrete (integer) values suitable for analysis."""
 function validate_discrete_data(data::AbstractArray, name::String = "data")
     isempty(data) && throw(DataValidationError("$name cannot be empty"))
@@ -27,6 +29,18 @@ function validate_discrete_data(data::AbstractArray, name::String = "data")
     end
     return data isa AbstractArray{<:AbstractFloat} &&
            @warn "$name contains floating-point values. CorrectMatch works best with discrete (integer) data."
+end
+
+function row_weights(weights, n::Int)
+    isnothing(weights) && return nothing
+    weights isa AbstractVector{<:Real} && length(weights) == n ||
+        throw(DataValidationError("Expected one numeric weight per row ($n)"))
+
+    w = convert(Vector{Float64}, weights)
+    total = sum(w)
+    all(>=(0), w) && 0 < total < Inf ||
+        throw(DataValidationError("Weights must be non-negative with a finite, positive sum"))
+    return w ./ total .* count(>(0), w)
 end
 
 """Validate that a matrix is a valid correlation matrix."""

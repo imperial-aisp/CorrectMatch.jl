@@ -44,6 +44,12 @@ d_sim = rand(G, 100)
 uniqueness(d_sim)  # e.g., 0.04
 ```
 
+CorrectMatch supports survey weights. Weights must be finite, non-negative, but not necessarily summing to one.
+
+```julia
+G_weighted = fit_mle(GaussianCopula, df; weights = [1.5, 0.5, 2.0, 1.0, 0.0])
+```
+
 Individual uniqueness and correctness can be computed for any record:
 
 ```julia
@@ -57,7 +63,7 @@ individual_uniqueness(G, [35, "M", "NYC"], 100)  # e.g., 0.35
 
 ### Working with integer matrices
 
-The codebase also supports working directly with integer matrices, where each column represents a categorical variable encoded as integers starting from 1. This allows for using the `exact_marginal=false` option for better fitting distributions in small sparse datasets.
+The codebase also supports working directly with integer matrices, where each column represents a categorical variable encoded as consecutive integers starting from 1. This allows for using the `exact_marginal=false` option for better fitting distributions in small sparse datasets.
 
 ```julia
 # Create a simple dataset of 1000 records and 3 columns
