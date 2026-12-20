@@ -31,12 +31,14 @@ function smooth_weight(
     iter::Int = 100,
     kwargs...,
 ) where {T<:Real}
+    iter > 0 || throw(CM.DataValidationError("iter must be positive"))
     encoded = Copula.encode_record(p, indiv)
     M = length(encoded)
     ΔI = [pdf(p.marginals[j], encoded[j]) for j in eachindex(encoded)]
     any(iszero, ΔI) && return zeros(iter)
 
     cell_probs = Vector{Float64}(undef, iter)
+    misses, max_error = 0, 0.0
     @inbounds for i in 1:iter
         lower = rand(M) .* (1 .- ΔI)
         upper = lower .+ ΔI
@@ -45,50 +47,42 @@ function smooth_weight(
         lower = norminvcdf.(lower)
         upper = norminvcdf.(upper)
 
-        # Estimate the cell probability for this arrangement
-        _, cell_probs[i], _ = Copula.call_mvndst(lower, upper, p.Σ.mat; kwargs...)
+        err, value, status = Copula.call_mvndst(lower, upper, p.Σ.mat; kwargs...)
+        if status ∉ (0, 1) || !isfinite(err) || err < 0
+            throw(CM.NumericalInstabilityError("mvndst failed for $M variables (status $status, estimated error $err)"))
+        elseif status == 1
+            misses += 1
+            max_error = max(max_error, err)
+        end
+        _validate_probability(value)
+        cell_probs[i] = value
     end
 
+    if misses > 0
+        @warn "mvndst missed the requested tolerance in $misses of $iter estimates. Try increasing maxpts." max_error
+    end
     return cell_probs
 end
 
 function _validate_probability(p::Float64)
-    if !isfinite(p) || p < 0 || p > 1
-        throw(
-            CM.NumericalInstabilityError(
-                "Average probability $p is invalid (must be in [0,1])",
-                "probability estimation",
-            ),
-        )
-    end
+    0 <= p <= 1 || throw(CM.NumericalInstabilityError("Invalid cell probability $p (must be in [0, 1])"))
+end
+
+function _mean_cell_probability(p, indiv, n; kwargs...)
+    n > 0 || throw(CM.DataValidationError("Population size must be positive"))
+    return mean(smooth_weight(p, indiv; kwargs...))
 end
 
 """Estimate the probability that a specific record is unique within a population of given size."""
-function individual_uniqueness(
-    p::Copula.GaussianCopula{T},
-    indiv,
-    n::Int;
-    iter::Int = 100,
-) where {T<:Real}
-    cells = smooth_weight(p, indiv; iter = iter)
-    p_avg = mean(cells)
-
-    _validate_probability(p_avg)
+function individual_uniqueness(p::Copula.GaussianCopula, indiv, n::Int; kwargs...)
+    p_avg = _mean_cell_probability(p, indiv, n; kwargs...)
     return (1 - p_avg)^(n - 1)
 end
 
 
 """Estimate the probability that a specific record is correctly identified within a population of given size."""
-function individual_correctness(
-    p::Copula.GaussianCopula{T},
-    indiv,
-    n::Int;
-    iter::Int = 100,
-) where {T<:Real}
-    cells = smooth_weight(p, indiv; iter = iter)
-    p_avg = mean(cells)
-
-    _validate_probability(p_avg)
+function individual_correctness(p::Copula.GaussianCopula, indiv, n::Int; kwargs...)
+    p_avg = _mean_cell_probability(p, indiv, n; kwargs...)
     iszero(p_avg) && return 1.0  # Limit as the probability of another match tends to zero
     return -expm1(n * log1p(-p_avg)) / (n * p_avg)
 end

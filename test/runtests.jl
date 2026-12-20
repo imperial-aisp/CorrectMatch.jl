@@ -41,7 +41,7 @@ using Test
         1 0
     ]
     @test uniqueness(M2) == 0
-    @test correctness(M2) == 1/3
+    @test correctness(M2) == correctness(Bool.(M2[:, 1])) == 1/3
 
     M3 = [
         1 0;
@@ -146,7 +146,7 @@ end
 
 @testset "Individual uniqueness and correctness" begin
     data = [1 1 1; 1 1 1; 1 1 1; 1 1 1]
-    G = fit(GaussianCopula, data)
+    G = fit_mle(GaussianCopula, PDMat(Matrix{Float32}(I, 3, 3)), data)
     @test smooth_weight(G, [1, 1, 1]; iter = 1) ≈ [1.0]
 
     @test 1.0 == individual_uniqueness(G, [1, 1, 1], 1)
@@ -207,23 +207,19 @@ end
     # Test that sampling from DataFrames with integer columns doesn't produce
     # out-of-bounds indices (regression test for quantile edge cases)
 
-    # Create DataFrame with integer values 1-9
-    df = DataFrame(
-        col1 = repeat(1:9, 10),
-        col2 = repeat(1:9, 10),
-        col3 = repeat(1:9, 10)
-    )
+    code = repeat(1:9, 10)
+    df = DataFrame(code = code, row = cld.(code, 3), column = mod1.(code, 3))
 
     G = fit_mle(GaussianCopula, df)
-    @test isa(G, GaussianCopula)
+    @test fit_mle(GaussianCopula, G.Σ, Matrix(df)) isa GaussianCopula
 
     # Sampling should not throw any errors
     samples = rand(G, 1000)
     @test size(samples) == (1000, 3)
 
     # All sampled values should be within the original value range
-    for col in eachcol(samples)
-        @test all(v -> v in 1:9, col)
+    for (observed, sampled) in zip(eachcol(df), eachcol(samples))
+        @test all(in(observed), sampled)
     end
 end
 

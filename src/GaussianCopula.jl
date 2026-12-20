@@ -22,6 +22,7 @@ import ..CorrectMatch as CM
 
 using ..Marginal
 using Distributions, PDMats, StatsFuns, Roots
+using StatsBase: cov2cor
 using Discreet
 using mvndst_jll
 using LinearAlgebra
@@ -55,7 +56,7 @@ function call_mvndst(lo::Vector{Float64}, hi::Vector{Float64}, corr_mat::Abstrac
         end for i in 1:N
     ]
 
-    flat_corr = [corr_mat[i, j] for i in 1:N for j in 1:(i-1)]
+    flat_corr = Float64[corr_mat[i, j] for i in 1:N for j in 1:(i-1)]
     return mvndst(lo, hi, infin, flat_corr; kwargs...)
 end
 
@@ -162,46 +163,25 @@ end
 
 ### Sampling
 
-function gaussian_rvs(Σ::AbstractPDMat{T}, n::Int) where {T<:Real}
-    X = rand(MvNormal(Σ), n)'
-    return StatsFuns.normcdf.(X)
-end
-
-function encode(d::DiscreteUnivariateDistribution, column::AbstractVector{T}) where {T<:Real}
+function encode(d::DiscreteUnivariateDistribution, column::AbstractVector{<:Real})
     K = ncategories(d)
-    return [clamp(quantile(d, c), 1, K) for c in column]
+    return Int[clamp(quantile(d, c), 1, K) for c in column]
 end
 
-function apply_marginals(
-    data::AbstractMatrix{T},
-    marginals::AbstractVector{<:DiscreteUnivariateDistribution},
-) where {T<:Real}
-    discrete_data = Matrix{Int}(undef, size(data))
-    @inbounds for (i, (col, marginal)) in enumerate(zip(eachcol(data), marginals))
-        discrete_data[:, i] = encode(marginal, col)
-    end
-    return discrete_data
+function _sample_encoded(Σ, marginals, n)
+    draws = rand(MvNormal(Σ), n)
+    draws .= StatsFuns.normcdf.(draws)
+    return stack(encode, marginals, eachrow(draws))  # Stack encoded variables as columns
 end
 
 import Random: rand
 
-# Internal sampling function that returns encoded matrix (used during fitting)
-function _sample_encoded(d::GaussianCopula{T}, n::Int) where {T<:Real}
-    continuous_sample = gaussian_rvs(d.Σ, n)
-    return apply_marginals(continuous_sample, d.marginals)
-end
+function rand(d::GaussianCopula, n::Int)
+    encoded = _sample_encoded(d.Σ, d.marginals, n)
+    d.returns_dataframe || return encoded
 
-function rand(d::GaussianCopula{T}, n::Int) where {T<:Real}
-    encoded = _sample_encoded(d, n)
-
-    if d.returns_dataframe
-        # Decode to original category values and return as DataFrame
-        cols = [levels(d.categories[j])[encoded[:, j]] for j in axes(encoded, 2)]
-        return DataFrame(cols, Symbol.(1:length(cols)))
-    else
-        # Return as Matrix{Int} for models fitted from matrices
-        return encoded
-    end
+    cols = [levels(d.categories[j])[col] for (j, col) in enumerate(eachcol(encoded))]
+    return DataFrame(cols, Symbol.(eachindex(cols)))
 end
 
 rand(d::GaussianCopula) = rand(d, 1)[1, :]
@@ -224,10 +204,8 @@ function obj_using_samples(
     (theta < 0) && return -Inf
     (theta >= 1) && return Inf
 
-    G = GaussianCopula(PDMat([1.0 theta; theta 1.0]), marginals)
-    discrete_sample = _sample_encoded(G, nb_rows)
-    mi_sample = mutual_information(discrete_sample; normalize = false, adjusted = true)[2, 1]
-    return mi_sample - mi_opt
+    sample = _sample_encoded(PDMat([1.0 theta; theta 1.0]), marginals, nb_rows)
+    return mutual_information(sample; adjusted = true)[2, 1] - mi_opt
 end
 
 ### Fit data
@@ -322,29 +300,15 @@ function _fit_mle_mi_matrix(marginals, mi, samples, mi_abs_tol)
 
     # Correct numerical errors: ensure symmetric positive-definite correlation matrix
     try
-        B = corr_up + corr_up' + diagm(ones(M))
-        F = eigen(B)
-        D, V = F.values, F.vectors
+        D, V = eigen(Symmetric(corr_up + I, :U))
+        all(isfinite, D) && all(isfinite, V) ||
+            throw(CM.NumericalInstabilityError("Eigendecomposition produced non-finite values"))
 
-        if any(!isfinite, D) || any(!isfinite, V)
-            throw(
-                CM.NumericalInstabilityError("Eigendecomposition produced non-finite values", "matrix diagonalization"),
-            )
-        end
-
-        corr_mat_fixed = V * diagm(max.(D, 1e-10)) * V'
-        corr_mat_fixed = (corr_mat_fixed + corr_mat_fixed') / 2
-
-        if any(!isfinite, corr_mat_fixed)
-            throw(
-                CM.NumericalInstabilityError(
-                    "Correlation matrix contains non-finite values after correction",
-                    "matrix correction",
-                ),
-            )
-        end
-
-        return GaussianCopula(PDMat(corr_mat_fixed), marginals)
+        Σ = V * Diagonal(max.(D, 1e-10)) * V'
+        all(isfinite, Σ) ||
+            throw(CM.NumericalInstabilityError("Correlation matrix contains non-finite values after correction"))
+        # Clipping eigenvalues can change the diagonal. Restore unit variances:
+        return GaussianCopula(PDMat(cov2cor(Σ)), marginals)
     catch e
         CM.wrap_fitting_error(e, "Failed to construct valid correlation matrix")
     end

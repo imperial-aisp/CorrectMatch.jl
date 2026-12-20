@@ -58,7 +58,7 @@ function uniqueness_from_freqs(freqs, total_size::Int)
 end
 
 function correctness_from_freqs(freqs, total_size::Int)
-    length(freqs) / total_size
+    return count(>(0), freqs) / total_size
 end
 
 """Calculate the empirical uniqueness of a vector, or a matrix where each row represents a multivariate record."""

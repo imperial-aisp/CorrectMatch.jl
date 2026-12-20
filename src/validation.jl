@@ -69,16 +69,10 @@ function validate_correlation_matrix(Σ::AbstractMatrix{T}, name::String = "corr
     end
 
     # Check positive definiteness
-    try
-        min_eig = minimum(eigvals(Hermitian(Σ)))
-        min_eig ≤ 0 && throw(
-            NumericalInstabilityError(
-                "Matrix is not positive definite (minimum eigenvalue: $min_eig)",
-                "eigenvalue decomposition",
-            ),
-        )
+    min_eig = try
+        minimum(eigvals(Hermitian(Σ)))
     catch e
-        e isa NumericalInstabilityError && rethrow(e)
-        throw(NumericalInstabilityError("Failed to check positive definiteness", "eigenvalue decomposition"))
+        throw(NumericalInstabilityError("Failed to check positive definiteness", e))
     end
+    min_eig > 0 || throw(NumericalInstabilityError("Matrix is not positive definite (minimum eigenvalue: $min_eig)"))
 end
