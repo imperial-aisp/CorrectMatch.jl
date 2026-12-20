@@ -1,6 +1,6 @@
 # CorrectMatch
 
-[![Build status](https://github.com/computationalprivacy/CorrectMatch.jl/actions/workflows/CI.yml/badge.svg?branch=master)](https://github.com/computationalprivacy/CorrectMatch.jl/actions/workflows/CI.yml)
+[![Build status](https://github.com/imperial-aisp/CorrectMatch.jl/actions/workflows/CI.yml/badge.svg?branch=master)](https://github.com/imperial-aisp/CorrectMatch.jl/actions/workflows/CI.yml)
 [![version](https://juliahub.com/docs/General/CorrectMatch/stable/version.svg)](https://juliahub.com/ui/Packages/General/CorrectMatch)
 
 ## Installation
@@ -80,7 +80,7 @@ individual_uniqueness(G, [5, 5, 5], 1000)
 individual_correctness(G, [5, 5, 5], 1000)
 ```
 
-See the [examples](https://github.com/computationalprivacy/CorrectMatch.jl/tree/master/examples) folder to learn how to load a CSV file and estimate the metrics from a small sample.
+See the [examples](examples) folder to learn how to load a CSV file and estimate the metrics from a small sample.
 
 ## License
 GNU General Public License v3.0

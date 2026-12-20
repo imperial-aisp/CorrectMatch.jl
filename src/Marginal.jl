@@ -25,7 +25,7 @@ export fit_histogram, extract_marginal, fit_entropy
 include("logarithmic.jl")
 using StatsBase, Distributions, Optim
 using Discreet
-using Roots: fzero
+using Roots: find_zero
 
 import Distributions: DiscreteUnivariateDistribution
 
@@ -58,7 +58,7 @@ function fit_entropy(h::Float64, S::Int; ϵ::Float64 = 1e-6)
     h <= b_min && return ϵ
 
     try
-        fzero(p -> ee(p) - h, ϵ, 1-ϵ)
+        find_zero(p -> ee(p) - h, (ϵ, 1-ϵ))
     catch ArgumentError
         abs(h - b_min) < abs(h - b_max) ? ϵ : 1-ϵ
     end
